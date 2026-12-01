@@ -1,0 +1,138 @@
+# Floods of consecutive zero-length application data records over DTLS 1.3,
+# both roles.
+#
+# RFC 9147 Section 4.3 carries RFC 8446 5.1's record rules over to the
+# datagram layer ("Zero-length fragments of Application Data MAY be sent"),
+# so the caps on empty application data are each library's own flood defence
+# and are pinned per backend. There is no DTLS 1.3 counterpart for the
+# plaintext-handshake rows of suite/dtls/dtls12_empty_record_flood.plzn:
+# RFC 9147's DTLSPlaintext parser rejects zero-length records outright (see
+# suite/dtls/dtls13_record_plaintext.plzn for the single-record form), and
+# RFC 9147 Section 4.5.2 has plaintext records discarded once a protected
+# record was received, so they never accumulate.
+#
+# Per library, carried over from the DTLS 1.2 analysis (the record entry
+# points are shared between the datagram versions; not re-verified under
+# DTLS 1.3):
+#   OpenSSL    dtls_get_more_records drops a zero-length record with
+#              "goto again" and no counter (ssl/record/methods/dtls_meth.c).
+#   BoringSSL  ssl/dtls_record.cc: "TODO(davidben): Limit the number of
+#              empty records as in TLS?"; none is enforced.
+#   GnuTLS     the record layer is shared with TLS: empty application data
+#              counts toward DEFAULT_MAX_EMPTY_RECORDS (200), the 201st
+#              answered with internal_error (GNUTLS_E_TOO_MANY_EMPTY_PACKETS
+#              has no alert mapping).
+#   Botan      (3.13.0 development HEAD) empty protected application data
+#              records count toward Policy::max_useless_records (32); the
+#              33rd consecutive one is fatal unexpected_message. The count is
+#              reset by any record that makes progress. Unauthenticated
+#              epoch-0 records are not counted; DTLS 1.3 sends no plaintext
+#              records after the handshake, so all rows below are protected.
+
+plzn tls "dtls13/empty-record-flood/server-application-data-two-to-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 4.3
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  matrix {
+    count in [2, 32]
+  }
+  flow handshake {
+    repeat $count { send empty_record application_data }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/empty-record-flood/server-application-data-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 4.3
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  matrix {
+    count in [33, 100]
+  }
+  flow handshake {
+    repeat $count { send empty_record application_data }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/empty-record-flood/server-application-data-over-two-hundred" {
+  syntax 1.0
+  rfc 9147 section 4.3
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  matrix {
+    count in [201, 1000]
+  }
+  flow handshake {
+    repeat $count { send empty_record application_data }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/internal_error if gnutls
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/empty-record-flood/client-application-data-two-to-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 4.3
+  chain: [default]
+  uut client { versions: [dtls13] }
+  matrix {
+    count in [2, 32]
+  }
+  flow handshake {
+    repeat $count { send empty_record application_data }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/empty-record-flood/client-application-data-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 4.3
+  chain: [default]
+  uut client { versions: [dtls13] }
+  matrix {
+    count in [33, 100]
+  }
+  flow handshake {
+    repeat $count { send empty_record application_data }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/empty-record-flood/client-application-data-over-two-hundred" {
+  syntax 1.0
+  rfc 9147 section 4.3
+  chain: [default]
+  uut client { versions: [dtls13] }
+  matrix {
+    count in [201, 1000]
+  }
+  flow handshake {
+    repeat $count { send empty_record application_data }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/internal_error if gnutls
+  expect alert fatal/unexpected_message if botan
+}

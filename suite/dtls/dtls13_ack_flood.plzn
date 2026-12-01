@@ -1,0 +1,239 @@
+# Floods of DTLS 1.3 ACK records that acknowledge nothing, both roles.
+#
+# RFC 9147 Section 7 has the ACK message carry "a list of the records
+# containing handshake messages in the current flight which the endpoint has
+# received and either processed or buffered". An ACK that goes past that makes
+# no progress for its receiver:
+#   - an empty ACK (record_numbers<0..2^16-1> admits the empty list),
+#   - a duplicate of an ACK already sent, or of records already implicitly
+#     acknowledged,
+#   - an ACK naming record numbers the receiver never sent.
+# RFC 9147 gives such records no special treatment, so tolerating unbounded
+# numbers of them is each library's own choice; none of the libraries below
+# bounds ACK floods today. Botan counts records that arrive without any
+# effect toward Policy::max_useless_records (32, shared with empty
+# application data records and warning alerts), so the flood rows expect the
+# 33rd consecutive no-progress ACK to be answered with fatal
+# unexpected_message. Unauthenticated (epoch-0) ACK records are exempt: after
+# a protected record was received they are discarded at the record layer and
+# never reach the counter (the plaintext-ack-flood rows).
+#
+# The key-update row is the contrast case: an ACK for the peer's outstanding
+# KeyUpdate record does make progress (it retires the retransmission buffer)
+# and must keep the connection up however often it is repeated.
+
+plzn tls "dtls13/ack-flood/server-tolerates-a-redundant-ack" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  flow handshake {
+    send_ack all
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/ack-flood/server-tolerates-redundant-acks-interleaved-with-application-data" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  matrix {
+    count in [2, 5]
+  }
+  flow handshake {
+    repeat $count {
+      repeat 4 { send_ack all }
+      send AppData
+      recv AppData
+    }
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/ack-flood/server-redundant-ack-flood-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  matrix {
+    count in [33, 100]
+  }
+  flow handshake {
+    repeat $count { send_ack all }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/ack-flood/server-empty-ack-record-flood-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  matrix {
+    count in [33, 100]
+  }
+  # A zero-length ACK body: the 2-byte record_numbers length field is 0.
+  flow handshake {
+    repeat $count { send record 26 raw "0000" }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/ack-flood/server-ack-for-unsent-record-flood-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  matrix {
+    count in [33, 100]
+  }
+  # One ACK entry in the application traffic epoch (3) with a record
+  # sequence number (9999) that was never sent.
+  flow handshake {
+    repeat $count { send record 26 raw "0010" + "0000000000000003" + "000000000000270f" }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/ack-flood/server-tolerates-plaintext-ack-flood" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  flow handshake {
+    repeat 100 { send record 26 raw "0000" @plaintext }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/ack-flood/server-ack-of-pending-key-update-makes-progress" {
+  syntax 1.0
+  rfc 9147 section 7
+  rfc 9147 section 8
+  chain: [default]
+  uut server { versions: [dtls13], session_tickets: 0 }
+  flow handshake {
+    send KeyUpdate { request_update: update_requested }
+    send AppData
+    suppress_ack
+    recv KeyUpdate { request_update: update_not_requested }
+    recv AppData
+    send_ack all
+    advance_clock 100ms
+    expect_ack
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/ack-flood/client-tolerates-a-redundant-ack" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake {
+    send_ack all
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/ack-flood/client-tolerates-redundant-acks-interleaved-with-application-data" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut client { versions: [dtls13] }
+  matrix {
+    count in [2, 5]
+  }
+  flow handshake {
+    repeat $count {
+      repeat 4 { send_ack all }
+      send AppData
+      recv AppData
+    }
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/ack-flood/client-redundant-ack-flood-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut client { versions: [dtls13] }
+  matrix {
+    count in [33, 100]
+  }
+  flow handshake {
+    repeat $count { send_ack all }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/ack-flood/client-empty-ack-record-flood-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut client { versions: [dtls13] }
+  matrix {
+    count in [33, 100]
+  }
+  # A zero-length ACK body: the 2-byte record_numbers length field is 0.
+  flow handshake {
+    repeat $count { send record 26 raw "0000" }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
+
+plzn tls "dtls13/ack-flood/client-ack-for-unsent-record-flood-over-thirty-two" {
+  syntax 1.0
+  rfc 9147 section 7
+  chain: [default]
+  uut client { versions: [dtls13] }
+  matrix {
+    count in [33, 100]
+  }
+  # One ACK entry in the application traffic epoch (3) with a record
+  # sequence number (9999) that was never sent.
+  flow handshake {
+    repeat $count { send record 26 raw "0010" + "0000000000000003" + "000000000000270f" }
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if botan
+}
